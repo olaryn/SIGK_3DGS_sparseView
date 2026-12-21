@@ -1,0 +1,243 @@
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[silent,polish]{babel}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage{float}
+\usepackage{csquotes}
+\usepackage[backend=biber,style=numeric,sorting=none]{biblatex}
+\usepackage{hyperref}
+
+\addbibresource{references.bib}
+
+\graphicspath{{images/}}
+\setlength{\parskip}{0.45em}
+\setlength{\parindent}{0pt}
+\renewcommand{\arraystretch}{1.15}
+
+\newcommand{\resultimage}[3]{%
+    \IfFileExists{../DTU/graphdeco/scan1/light3_#1views/output/#2/ours_30000/#3/00000.png}{%
+        \includegraphics[width=0.47\textwidth,height=0.27\textheight,keepaspectratio]{../DTU/graphdeco/scan1/light3_#1views/output/#2/ours_30000/#3/00000.png}%
+    }{%
+        \fbox{\parbox[c][0.27\textheight][c]{0.42\textwidth}{\centering
+        Brak obrazu dla wariantu #1 widoków.}}%
+    }%
+}
+
+\newcommand{\comparisonrow}[2]{%
+    \par\smallskip
+    \textbf{Zbiór #2}\\
+    \begin{minipage}[t]{0.49\textwidth}
+        \centering\textbf{Zdjęcie referencyjne}\\
+        \resultimage{#1}{#2}{gt}
+    \end{minipage}\hfill
+    \begin{minipage}[t]{0.49\textwidth}
+        \centering\textbf{Render 3DGS}\\
+        \resultimage{#1}{#2}{renders}
+    \end{minipage}
+    \par\smallskip
+}
+
+\newcommand{\resultfigure}[1]{%
+    \begin{figure}[H]
+        \centering
+        \comparisonrow{#1}{train}
+        \comparisonrow{#1}{test}
+        \caption{Porównanie zdjęć referencyjnych i renderów 3DGS dla wariantu
+        wykorzystującego #1 widoków treningowych.}
+        \label{fig:porownanie-#1}
+    \end{figure}
+}
+
+\title{\textbf{SIGK - projekt badawczy}\\
+\large Rekonstrukcja scen 3D z małej liczby widoków}
+\author{Aleksandra Rynkiewicz}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+\section*{Wprowadzenie}
+
+Synteza nowych widoków sceny polega na generowaniu obrazu z pozycji kamery,
+z której nie wykonano zdjęcia. Jedną z metod realizujących to zadanie jest
+3D Gaussian Splatting (3DGS) \cite{kerbl2023}. Scena jest w niej reprezentowana jako zbiór
+trójwymiarowych Gaussów, których położenie, kształt, przezroczystość i wygląd
+są optymalizowane na podstawie zdjęć oraz parametrów kamer. Metoda wymaga
+informacji o geometrii początkowej i pozycjach kamer, które można oszacować
+przy użyciu Structure-from-Motion, na przykład w systemie COLMAP
+\cite{colmap}.
+
+Jakość rekonstrukcji zależy między innymi od liczby i rozmieszczenia zdjęć.
+Przy niewielkiej liczbie widoków dane nie opisują dostatecznie wszystkich
+fragmentów sceny. Może to prowadzić do błędów geometrii, brakujących
+obszarów i artefaktów widocznych podczas renderowania z nowych perspektyw.
+Szczególnie istotne jest zatem sprawdzenie, czy model odtwarza jedynie obrazy
+wykorzystane do uczenia, czy też zachowuje jakość dla niewidzianych wcześniej
+widoków.\newpage
+\section{Cel i zakres projektu}
+
+Celem projektu jest zbadanie możliwości wykorzystania 3DGS do rekonstrukcji
+sceny z małej liczby widoków, a następnie zaprojektowanie i ocenienie
+rozszerzenia łączącego 3DGS z modelem dyfuzyjnym. Wygenerowane przez model
+dyfuzyjny dane mają być wykorzystane do dalszego uczenia reprezentacji 3DGS,
+a nie wyłącznie do poprawienia wyglądu pojedynczego obrazu.
+
+Prace zostaną podzielone na etapy:
+\begin{enumerate}
+    \item przygotowanie i ocena bazowego pipeline'u 3DGS dla różnych liczebności
+    zbioru widoków treningowych;
+    \item analiza i implementacja wybranego sposobu współpracy 3DGS z modelem
+    dyfuzyjnym, w tym wykorzystania wygenerowanych widoków w dalszym treningu;
+    \item porównanie wariantu rozszerzonego z bazowym przy zachowaniu tych
+    samych danych i metryk oceny.
+\end{enumerate}
+
+\newpage
+\section{Przegląd literatury}
+
+\subsection{3D Gaussian Splatting for Real-Time Radiance Field Rendering}
+
+Kerbl i współautorzy przedstawiają 3D Gaussian Splatting jako metodę
+reprezentacji sceny za pomocą przestrzennych Gaussów, których parametry są
+optymalizowane na podstawie zdjęć i pozycji kamer \cite{kerbl2023}. Rzadka
+chmura punktów uzyskana w procesie kalibracji kamer służy do inicjalizacji
+sceny, a następnie jej reprezentacja jest dopasowywana przez renderowanie
+obrazów i porównywanie ich z widokami treningowymi. Adaptacyjna kontrola
+gęstości pozwala dodawać, dzielić i usuwać Gaussy, aby lepiej odwzorować
+szczegóły sceny.
+
+Wniosek istotny dla projektu jest taki, że 3DGS pozwala efektywnie tworzyć
+nowe widoki, ale jakość reprezentacji zależy od informacji dostarczonych
+przez zdjęcia i poprawnej estymacji kamer. Przy małej liczbie widoków
+geometria i wygląd sceny mogą być niedostatecznie określone.
+
+\subsection{Generative Sparse-View Gaussian Splatting}
+
+Druga analizowana praca dotyczy ograniczeń klasycznego 3DGS przy rzadkich
+widokach i proponuje uzupełnianie danych treningowych widokami generowanymi
+przez model dyfuzyjny \cite{kong2025}. W opisywanym podejściu render 3DGS
+wraz z estymacją głębi służy jako wskazówka do generowania pseudo-widoku.
+Autorzy uwzględniają również spójność między widokami, wykorzystując cechy
+modelu dyfuzyjnego i warping, a następnie dostrajają reprezentację 3DGS
+oraz komponent dyfuzyjny, między innymi z użyciem LoRA.
+
+Z pracy wynika, że wygenerowane obrazy mogą dostarczyć dodatkowych sygnałów
+do dalszego uczenia 3DGS, ale sama realistyczność pojedynczego pseudo-widoku
+nie gwarantuje zgodności z geometrią sceny. Dlatego w projekcie należałoby
+oceniać zarówno jakość renderów testowych, jak i spójność wygenerowanych
+informacji pomiędzy widokami. Metoda ta stanowi kierunek do zbadania po
+ustaleniu wyników bazowego 3DGS.
+
+
+\newpage
+\section{Eksperyment bazowy i wyniki: wpływ liczby widoków na 3DGS}
+
+\subsection{Dane i podział na widoki}
+
+W eksperymencie wykorzystano zestaw DTU \cite{dtu}, skan 1 oraz wariant
+oświetlenia 3. Porównano konfiguracje zawierające 3, 6, 12 i 24 widoki
+treningowe. Osiem dodatkowych widoków odłożono do testów i nie użyto ich
+do optymalizacji parametrów 3DGS.
+
+\subsection{Pipeline 3DGS}
+
+\begin{enumerate}
+    \item przygotowano obrazy i podział na widoki treningowe oraz testowe;
+    \item wykryto i dopasowano cechy, a następnie oszacowano kamery i rzadką
+    chmurę punktów za pomocą COLMAP;
+    \item wytrenowano 3DGS przy użyciu implementacji Graphdeco \cite{graphdeco}
+    na obrazach treningowych przez 30\,000 iteracji,
+    zmniejszając rozdzielczość wejściowych obrazów o połowę;
+    \item wyrenderowano widoki treningowe i testowe oraz obliczono metryki
+    dla widoków testowych;
+    \item zestawiono obrazy referencyjne z renderami dla zbiorów treningowego
+    i testowego.
+\end{enumerate}
+
+Rekonstrukcję udało się przeprowadzić dla wariantów 6, 12 i 24 widoków.
+Próba dla 3 widoków zakończyła się niepowodzeniem na etapie COLMAP:
+nie powstał model rzadki, dlatego nie wykonano dla tego wariantu treningu,
+renderowania ani obliczenia metryk.
+
+\subsection{Metody oceny}
+
+Jakość renderów oceniono ilościowo za pomocą trzech metryk:
+\begin{itemize}
+    \item PSNR - miara błędu pikselowego; wyższa wartość oznaczała mniejszy błąd;
+    \item SSIM - miara podobieństwa strukturalnego; wyższa wartość oznaczała
+    większe podobieństwo;
+    \item LPIPS - miara różnicy percepcyjnej; niższa wartość oznaczała większe
+    podobieństwo.
+\end{itemize}
+
+Metryki obliczono dla renderów i odpowiadających im zdjęć referencyjnych.
+Wyniki liczbowe uśredniono po widokach testowych, a porównanie wizualne
+przeprowadzono dla widoków treningowych i testowych.
+
+\subsection{Wyniki ilościowe}
+
+Metryki PSNR, SSIM i LPIPS obliczono dla renderów testowych i uśredniono
+po ośmiu widokach. Zestawienie przedstawiono w tabeli
+\ref{tab:wyniki-bazowe}. Dla wariantu 3-widokowego nie podano wartości,
+ponieważ nie uzyskano modelu wejściowego COLMAP.
+
+\begin{table}[H]
+    \centering
+    \caption{Metryki renderów testowych dla różnej liczby widoków treningowych.}
+    \label{tab:wyniki-bazowe}
+    \begin{tabular}{ccccc}
+        \toprule
+        Widoki treningowe & Status & PSNR $\uparrow$ & SSIM $\uparrow$ & LPIPS $\downarrow$ \\
+        \midrule
+        3  & brak modelu COLMAP & --- & --- & --- \\
+        6  & wykonano & 15.4055 & 0.6073 & 0.3733 \\
+        12 & wykonano & 16.7730 & 0.7643 & 0.2494 \\
+        24 & wykonano & 20.1751 & 0.8416 & 0.1834 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Wśród poprawnie zrekonstruowanych wariantów jakość metryk poprawiała się
+wraz ze wzrostem liczby widoków: PSNR i SSIM wzrosły, a LPIPS zmalał.
+
+\subsection{Porównanie wizualne}
+
+Porównano zdjęcia referencyjne z odpowiadającymi im renderami 3DGS w zbiorze
+treningowym i testowym. Rysunki \ref{fig:porownanie-6}--\ref{fig:porownanie-24}
+pokazują po jednym przykładowym widoku z każdego zbioru dla wariantów,
+dla których powstał model. 
+
+\resultfigure{6}
+\resultfigure{12}
+\resultfigure{24}
+\newpage
+\section{Planowane rozszerzenie o model dyfuzyjny}
+
+Po zbudowaniu punktu odniesienia spróbujemy połączyć 3DGS z modelem
+dyfuzyjnym. Ogólna koncepcja zakłada wykorzystanie aktualnego modelu 3DGS do
+uzyskiwania widoków pośrednich, a następnie użycie modelu dyfuzyjnego do
+generowania lub poprawiania informacji obrazowej dla tych widoków, zgodnie
+z kierunkiem podejść generatywnych do rekonstrukcji z rzadkich widoków
+\cite{kong2025}. Tak
+uzyskane dane będą oceniane pod kątem zgodności z dostępnymi zdjęciami
+i geometrią sceny, zanim zostaną wykorzystane do dalszego uczenia 3DGS.
+
+Istotnym ryzykiem jest to, że model dyfuzyjny może tworzyć realistyczne
+detale, które nie są zgodne z rzeczywistą sceną. Z tego powodu ocena
+rozszerzenia nie będzie ograniczona do jakości pojedynczego wygenerowanego
+obrazu. Sprawdzimy również spójność między widokami oraz wpływ
+dodatkowych danych na rendery z kamer testowych. Szczegóły architektury
+i sposób włączania wygenerowanych danych do uczenia zostaną ustalone na
+podstawie przeglądu literatury i możliwości implementacyjnych.
+
+\clearpage
+\printbibliography[title={Źródła}]
+
+\end{document}
