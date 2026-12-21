@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import sys
 import zipfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -23,13 +22,7 @@ SCAN = 1  # Numer skanu DTU, np. 1 oznacza scan1.
 LIGHTING_INDEX = 3  # Indeks wariantu oświetlenia, od 0 do 6.
 TRAINING_VIEW_COUNTS = [3, 6, 12, 24]  # Liczby zdjęć treningowych dla osobnych eksperymentów.
 TEST_VIEW_COUNT = 8  # Liczba widoków odłożonych do oceny, poza treningiem 3DGS.
-OVERWRITE_OUTPUTS = False  # Czy zastąpić istniejące pliki wynikowe.
-
-
-def _png_size(image: bytes) -> tuple[int, int]:
-    if len(image) < 24 or image[:8] != b"\x89PNG\r\n\x1a\n" or image[12:16] != b"IHDR":
-        raise ValueError("Expected a valid PNG image from the DTU Rectified archive.")
-    return int.from_bytes(image[16:20], "big"), int.from_bytes(image[20:24], "big")
+OVERWRITE_OUTPUTS = True  # Czy zastąpić istniejące pliki wynikowe.
 
 
 def _evenly_spaced(items: Sequence[int], count: int) -> list[int]:
@@ -49,14 +42,25 @@ def _spread_order(items: Sequence[int]) -> list[int]:
     remaining = list(items)
     if not remaining:
         return []
+
     selected = [remaining.pop(len(remaining) // 2)]
     while remaining:
-        next_view = max(
-            remaining,
-            key=lambda view: (min(abs(view - chosen) for chosen in selected), -view),
+        next_view = remaining[0]
+        greatest_distance = min(
+            abs(next_view - chosen) for chosen in selected
         )
+
+        for view in remaining[1:]:
+            distance = min(abs(view - chosen) for chosen in selected)
+            if distance > greatest_distance or (
+                distance == greatest_distance and view < next_view
+            ):
+                next_view = view
+                greatest_distance = distance
+
         selected.append(next_view)
         remaining.remove(next_view)
+
     return selected
 
 
@@ -83,25 +87,32 @@ def prepare_scene(
 ) -> list[Path]:
     prefix = f"Rectified/scan{scan}/rect_"
     suffix = f"_{light}_r5000.png"
+
     with zipfile.ZipFile(rectified_zip) as images_archive:
-        image_members = {}
+        image_members: dict[int, str] = {}
         for member in images_archive.namelist():
-            if member.startswith(prefix) and member.endswith(suffix):
-                digits = member[len(prefix):].split("_", 1)[0]
-                if len(digits) == 3 and digits.isdigit():
-                    image_members[int(digits)] = member
+            if not member.startswith(prefix) or not member.endswith(suffix):
+                continue
+
+            view_number = member[len(prefix):].split("_", 1)[0]
+            if len(view_number) == 3 and view_number.isdigit():
+                image_members[int(view_number)] = member
 
         view_ids = sorted(image_members)
+        if not view_ids:
+            raise ValueError(f"No images found for scan {scan} and light {light}.")
 
         test_ids = _evenly_spaced(view_ids, test_views)
         test_id_set = set(test_ids)
         train_candidates = [view for view in view_ids if view not in test_id_set]
         train_order = _spread_order(train_candidates)
+        if max(counts) > len(train_order):
+            raise ValueError(
+                f"Requested {max(counts)} training views, but only "
+                f"{len(train_order)} are available."
+            )
 
-        first_image = images_archive.read(image_members[view_ids[0]])
-        width, height = _png_size(first_image)
-
-        prepared = []
+        prepared: list[Path] = []
         for count in sorted(counts):
             train_ids = train_order[:count]
             experiment_dir = output_root / f"scan{scan}" / f"light{light}_{count}views"
@@ -112,14 +123,7 @@ def prepare_scene(
 
             selected_ids = sorted(set(train_ids) | test_id_set)
             for view in selected_ids:
-                image_data = (
-                    first_image
-                    if view == view_ids[0]
-                    else images_archive.read(image_members[view])
-                )
-                image_width, image_height = _png_size(image_data)
-                if (image_width, image_height) != (width, height):
-                    raise ValueError("DTU images in this scene have inconsistent dimensions.")
+                image_data = images_archive.read(image_members[view])
                 image_path = images_dir / image_name(view)
                 _write_or_check(image_path, image_data, overwrite)
 
@@ -141,23 +145,13 @@ def prepare_scene(
                         shutil.copy2(source, destination)
 
             metadata = {
-                "dataset": "DTU MVS",
-                "scan": scan,
-                "lighting_index": light,
-                "image_size": [width, height],
-                "camera_pose_source": "COLMAP mapper using training images",
-                "camera_model": "COLMAP-estimated shared SIMPLE_RADIAL camera",
                 "training_views": train_ids,
                 "test_views": test_ids,
-                "test_split_file": "sparse/0/dtu_test.txt",
-                "pose_note": (
-                    "COLMAP mapper estimates training camera poses and sparse points "
-                    "from training images only. Test images are registered against "
-                    "that model for held-out rendering."
-                ),
             }
             metadata_path = experiment_dir / "experiment.json"
-            text = (json.dumps(metadata, indent=2) + "\n").encode("utf-8")
+            text = (
+                json.dumps(metadata, separators=(",", ":")) + "\n"
+            ).encode("utf-8")
             _write_or_check(metadata_path, text, overwrite)
             prepared.append(experiment_dir)
 
@@ -182,4 +176,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

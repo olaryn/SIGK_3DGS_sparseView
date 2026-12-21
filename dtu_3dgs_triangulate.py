@@ -10,7 +10,7 @@ from dtu_3dgs_common import (
 
 SCAN = 1
 LIGHTING_INDEX = 3
-TRAINING_VIEW_COUNT = 3
+TRAINING_VIEW_COUNT = 12
 COLMAP_EXECUTABLE = "colmap"
 OVERWRITE_OUTPUTS = True
 
@@ -24,9 +24,11 @@ def triangulate_scene(
     database = colmap_dir / "database.db"
     mapped_dir = colmap_dir / "mapped"
     registered_dir = colmap_dir / "registered"
+    training_images = experiment_dir / "colmap_train_images"
+    training_list = colmap_dir / "training_images.txt"
     final_model = experiment_dir / "sparse" / "0"
 
-    outputs = [database, mapped_dir, registered_dir, final_model]
+    outputs = [database, mapped_dir, registered_dir, training_list, final_model]
     existing_outputs = [path for path in outputs if path.exists()]
     if existing_outputs and not overwrite:
         raise FileExistsError(
@@ -44,8 +46,12 @@ def triangulate_scene(
         output_dir.mkdir(parents=True, exist_ok=True)
 
     all_images = experiment_dir / "images"
-    training_images = experiment_dir / "colmap_train_images"
-    # COLMAP znajduje na zdjęciach charakterystyczne punkty i zapisuje je w bazie database. Później użyje tych punktów do dopasowywania zdjęć między sobą.
+    training_names = sorted(path.name for path in training_images.glob("*.png"))
+    if not training_names:
+        raise FileNotFoundError(f"No training images found in {training_images}.")
+    training_list.write_text("\n".join(training_names) + "\n", encoding="utf-8")
+
+    # Wykrywa charakterystyczne punkty na wszystkich zdjęciach i zapisuje je w bazie.
     run_command(
         [
             colmap,
@@ -55,14 +61,15 @@ def triangulate_scene(
             "--image_path",
             str(all_images),
             "--ImageReader.camera_model",
-            "SIMPLE_RADIAL",
+            "PINHOLE",
             "--ImageReader.single_camera",
             "1",
             "--FeatureExtraction.use_gpu",
             "0",
         ],
     )
-    # Ten fragment uruchamia w COLMAP etap dopasowywania zdjęć. Bierze punkty charakterystyczne zapisane wcześniej w database i porównuje je między każdą parą zdjęć. Wyniki dopasowań zapisuje w tej samej bazie.
+
+    # Dopasowuje punkty charakterystyczne między parami zdjęć.
     run_command(
         [
             colmap,
@@ -73,7 +80,8 @@ def triangulate_scene(
             "0",
         ],
     )
-    # Ten fragment uruchamia w COLMAP etap budowania rekonstrukcji. Bierze dopasowane punkty z bazy i tworzy model 3D.
+
+    # Tworzy pozycje kamer i punkty 3D tylko ze zdjęć z listy treningowej.
     run_command(
         [
             colmap,
@@ -82,13 +90,15 @@ def triangulate_scene(
             str(database),
             "--image_path",
             str(training_images),
+            "--Mapper.image_list_path",
+            str(training_list),
             "--output_path",
             str(mapped_dir),
         ],
     )
     mapped_model = mapped_dir / "0"
 
-    # Bierze model 3D z poprzedniego kroku i dopasowuje go do zdjęć, tworząc ostateczny model.
+    # Ustala pozycje kamer pozostałych zdjęć względem istniejących punktów 3D.
     run_command(
         [
             colmap,
@@ -101,6 +111,8 @@ def triangulate_scene(
             str(registered_dir),
         ],
     )
+
+    # Zapisuje wynikowy model COLMAP w tekstowym formacie używanym dalej.
     run_command(
         [
             colmap,
